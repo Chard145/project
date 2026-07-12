@@ -18,7 +18,9 @@
   *            电机输出PWM: 载波10Khz, CCR范围 0~1199
   *            陀螺仪输入:  816Hz, 0延迟, %.2f精度
   *                         |yaw|>60° 时 pitch 数据严重干扰
-  *     速度环:
+  *            陀螺仪补偿：当前重心和陀螺仪 = 0不匹配，大概在设置直立环补偿 = 7-5之间比较合适
+  *
+  *    速度环:
   *            目标角度:输入范围-2度-2度(避免过大加速度导致的回程继续加速度)
   *            编码器平均编码值瞬态输入:(编码值A+B)/20ms获取,预计+-(160)
   *
@@ -34,12 +36,13 @@
 /* -------------------------------------------------------------------------- */
 /*                      PD 参数 (全局, 直接改)                                 */
 /* -------------------------------------------------------------------------- */
-float g_balance_kp     = 40.0f;   /* 直立环比例 */
-float g_balance_kd     = 400.0f;  /* 直立环微分 */
-float g_turn_kp        = 40.0f;   /* 导向环比例 */
+float g_balance_kp     = 70.0f;   /* 直立环比例 */
+float g_balance_kd     = 700.0f;  /* 直立环微分 */
+float g_turn_kp        = 60.0f;   /* 导向环比例 */
 float g_turn_kd        = 300.0f;  /* 导向环微分 */
 
 float g_speed_kp       = 0.03f;    /* 速度环比例 */
+float g_angle_add      = 5.0f;      /* 陀螺仪补偿 */
 
 /* -------------------------------------------------------------------------- */
 /*                      内部状态                                              */
@@ -52,7 +55,7 @@ static uint8_t s_debug_toggle;      /* 调试输出分频 (隔次发送) */
 /* 速度环状态 */
 #define SPEED_LOOP_INTERVAL  40    /* 每 N 次调用 → 1 次 PI (816/N ≈ Hz) */
 #define SPEED_OUTPUT_MAX     2.0f  /* 目标角度输出限幅 ±deg */
-#define BALANCE_DEADZONE_DEG 0.2f  /* 直立环死区 ±deg */
+#define BALANCE_DEADZONE_DEG 0.0f  /* 直立环死区 ±deg, 0=关闭 */
 
 static int32_t s_encoder_accum;     /* 编码器累加值 */
 static uint16_t s_speed_divider;    /* 调用次数计数 */
@@ -153,6 +156,7 @@ void PID_Balance_Update(float balance_target, float turn_target)
     /* 无新IMU数据, 跳过 */
     if (rx_frame_len == 0) return;
 
+    balance_target = balance_target + g_angle_add;//陀螺仪补偿
     /* ================================================================ */
     /*  直立环: pitch角速度 → 平均PWM                                   */
     /* ================================================================ */
@@ -204,14 +208,15 @@ void PID_Balance_Update(float balance_target, float turn_target)
     /* 消费完毕, 清零帧标志 */
     rx_frame_len = 0;
 
-    /* 调试输出: 每两次PID更新发送一次, 减少数据量 */
-#if 0   // 后续可能会用, 不要删除
-    s_debug_toggle = !s_debug_toggle;
-    if (s_debug_toggle)
+    /* 调试输出: 每4帧发1帧 (当前帧数据, 不累积) */
+#if 1
+    s_debug_toggle++;
+    if (s_debug_toggle >= 8)
     {
+        s_debug_toggle = 0;
         uint8_t a[64];
         int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f\r\n",
-                          rx_float[0], rx_float[1],
+                          rx_float[0], rx_float[1]+g_angle_add,
                           speed_a, speed_b,
                           balance_p_term, balance_d_term,
                           s_balance_target);

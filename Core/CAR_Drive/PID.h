@@ -27,7 +27,7 @@ extern float g_turn_kd;      /* 导向环 Kd */
 
 /* ---- 速度环参数 ---- */
 extern float g_speed_kp;     /* 速度环 Kp */
-
+extern float g_angle_add;    /* 陀螺仪补偿 */
 
 /* ---- API ---- */
 void PID_Balance_Init(void);
