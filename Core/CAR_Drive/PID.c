@@ -208,13 +208,13 @@ void PID_Balance_Update(float balance_target, float turn_target)
     /* 消费完毕, 清零帧标志 */
     rx_frame_len = 0;
 
-    /* 调试输出: 每4帧发1帧 (当前帧数据, 不累积) */
+    /* 调试输出 */
 #if 1
     s_debug_toggle++;
     if (s_debug_toggle >= 8)
     {
         s_debug_toggle = 0;
-        uint8_t a[64];
+        static uint8_t a[64];
         int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f\r\n",
                           rx_float[0], rx_float[1]+g_angle_add,
                           speed_a, speed_b,
