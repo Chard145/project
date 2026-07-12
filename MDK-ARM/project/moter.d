@@ -32,6 +32,7 @@ project\moter.o: ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_uart.h
 project\moter.o: ../Core/Inc/tim.h
 project\moter.o: ../Core/Inc/usart.h
 project\moter.o: ../Core/header/headerAll.h
+project\moter.o: ../Core/CAR_Drive/PID.h
 project\moter.o: ../Core/header/usual.h
 project\moter.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\stdio.h
 project\moter.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\string.h

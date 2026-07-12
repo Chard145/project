@@ -23,6 +23,7 @@
 "project\stm32f1xx_hal_uart.o"
 "project\system_stm32f1xx.o"
 "project\moter.o"
+"project\pid.o"
 --library_type=microlib --strict --scatter "project\project.sct"
 --summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
 --info sizes --info totals --info unused --info veneers

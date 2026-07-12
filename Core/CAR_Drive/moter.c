@@ -39,6 +39,9 @@ static uint16_t last_ndtr = UART_RX_BUF_SIZE; /* 记录上一次NDTR, 用于计�
 /* 解析后的浮点数据 */
 float rx_float[3];
 
+/* 帧接收标志: 收到完整帧后置为帧数据长度, PID 消费后清零 */
+uint16_t rx_frame_len = 0;
+
 /* 帧累积缓冲区: 跨多次IDLE回调拼合被截断的帧 */
 static uint8_t acc_buf[512];
 static uint16_t acc_len = 0;
@@ -339,14 +342,19 @@ void UART_ProcessFrame(void)
         sscanf((char *)frame, "%f,%f,%f",
                &rx_float[0], &rx_float[1], &rx_float[2]);
 
-        /* TX 就绪检查: DMA 空闲时才发送, 防止冲突 */
-        if (huart1.gState == HAL_UART_STATE_READY)
-        {
-            int len = sprintf((char *)echo_buf, "%.2f,%.2f,%.2f\r\n",
-                              rx_float[0], rx_float[1], rx_float[2]);
-            HAL_UART_Transmit_DMA(&huart1, echo_buf, (uint16_t)len);
-        }
-    }
+        /* 标记有新数据到达, PID 消费后清零 */
+        rx_frame_len = data_len;
+
+				#if 0	//后续可能会用，不要删除	
+					/* TX 就绪检查: DMA 空闲时才发送, 防止冲突 */
+					if (huart1.gState == HAL_UART_STATE_READY)
+					{
+							int len = sprintf((char *)echo_buf, "%.2f,%.2f,%.2f\r\n",
+																rx_float[0], rx_float[1], rx_float[2]);
+							HAL_UART_Transmit_DMA(&huart1, echo_buf, (uint16_t)len);
+					}
+				#endif
+		}
 
     /* 移除已处理帧, 保留下一帧头及之后的数据 */
     acc_len -= next_hdr;

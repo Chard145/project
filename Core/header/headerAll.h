@@ -18,7 +18,8 @@
 #define headerAll_H
 
 #include "moter.h"
+#include "PID.h"
 #include "usual.h"
-
+#include "usart.h"
 
 #endif

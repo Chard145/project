@@ -72,6 +72,9 @@ void UART_RxIdleCallback(void);   /* 由USART1_IRQHandler调用 */
 /* 解析后的浮点数据 (跳过2字节帧头, 逗号分隔) */
 extern float rx_float[3];
 
+/* 帧接收标志: >0 表示收到新数据, PID 消费后清零 */
+extern uint16_t rx_frame_len;
+
 /* 主循环调用: 处理累积的完整帧 */
 void UART_ProcessFrame(void);
 

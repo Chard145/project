@@ -32,7 +32,9 @@ project\stm32f1xx_it.o: ../Core/Inc/stm32f1xx_it.h
 project\stm32f1xx_it.o: ../Core/header/headerAll.h
 project\stm32f1xx_it.o: ../Core/CAR_Drive/moter.h
 project\stm32f1xx_it.o: ../Core/Inc/tim.h
+project\stm32f1xx_it.o: ../Core/CAR_Drive/PID.h
 project\stm32f1xx_it.o: ../Core/header/usual.h
 project\stm32f1xx_it.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\stdio.h
 project\stm32f1xx_it.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\string.h
 project\stm32f1xx_it.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\math.h
+project\stm32f1xx_it.o: ../Core/Inc/usart.h

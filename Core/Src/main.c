@@ -105,6 +105,9 @@ int main(void)
   HAL_UART_Transmit(&huart1, (uint8_t *)"DEBUG\n", 7, 100);
 
   UART_RxIdle_Init();   /* 启动DMA空闲中断接收 */
+
+  PID_Balance_Init();
+  PID_Enable(1);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -118,6 +121,9 @@ int main(void)
     /* 处理串口接收的完整帧 (ISR仅累积, 主循环解析+回发) */
     UART_ProcessFrame();
 
+    /* PID 平衡控制 (rx_frame_len>0 时生效, 消费后清零) */
+    PID_Balance_Update(0.0f, 0.0f);
+		
   }
   /* USER CODE END 3 */
 }

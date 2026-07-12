@@ -34,6 +34,7 @@ project\main.o: ../Core/Inc/usart.h
 project\main.o: ../Core/Inc/gpio.h
 project\main.o: ../Core/header/headerAll.h
 project\main.o: ../Core/CAR_Drive/moter.h
+project\main.o: ../Core/CAR_Drive/PID.h
 project\main.o: ../Core/header/usual.h
 project\main.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\stdio.h
 project\main.o: D:\MY_tool_at_ALL\Keil\ARM\ARM\ARMCC\Bin\..\include\string.h
