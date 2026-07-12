@@ -122,7 +122,8 @@ int main(void)
     UART_ProcessFrame();
 
     /* PID 平衡控制 (rx_frame_len>0 时生效, 消费后清零) */
-    PID_Balance_Update(0.0f, 0.0f);
+    //PID_Balance_Update(PID_Speed_Update(), 0.0f);
+		PID_Balance_Update(5.0f, 0.0f);
 		
   }
   /* USER CODE END 3 */

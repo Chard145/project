@@ -27,16 +27,18 @@ extern float g_turn_kd;      /* 导向环 Kd */
 
 /* ---- 速度环参数 ---- */
 extern float g_speed_kp;     /* 速度环 Kp */
-extern float g_speed_ki;     /* 速度环 Ki */
 
 
 /* ---- API ---- */
 void PID_Balance_Init(void);
-void PID_Balance_Update(float balance_target, float turn_target);
-void PID_Enable(uint8_t enable);
 
-/* 速度环: 读取编码器 → PI → 目标角度, 供直立环使用 */
+/* 速度环 (外环): 编码器 → PI → 目标角度 */
 float PID_Speed_Update(void);
+
+/* 直立环+导向环 (内环): 目标角度 → PD → PWM */
+void PID_Balance_Update(float balance_target, float turn_target);
+
+void PID_Enable(uint8_t enable);
 
 #ifdef __cplusplus
 }

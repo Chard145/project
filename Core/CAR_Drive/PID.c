@@ -11,17 +11,17 @@
   *  物理建模:
   *     控制环路:
   *         内环(816Hz) 直立环 + 导向环
-  *         外环(50Hz)  速度环 (暂未实现)
-  *       
-  *       
-  *     直立环&导向环:  
+  *         外环(~20Hz) 速度环: 每 N 次直立环触发一次速度PI
+  *
+  *
+  *     直立环&导向环:
   *            电机输出PWM: 载波10Khz, CCR范围 0~1199
   *            陀螺仪输入:  816Hz, 0延迟, %.2f精度
   *                         |yaw|>60° 时 pitch 数据严重干扰
-  *     速度环:  
+  *     速度环:
   *            目标角度:输入范围-2度-2度(避免过大加速度导致的回程继续加速度)
-  *            编码器平均编码值瞬态输入:(编码值A+B)/20ms获取,预计+-(160)  
-  *                         
+  *            编码器平均编码值瞬态输入:(编码值A+B)/20ms获取,预计+-(160)
+  *
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -34,28 +34,28 @@
 /* -------------------------------------------------------------------------- */
 /*                      PD 参数 (全局, 直接改)                                 */
 /* -------------------------------------------------------------------------- */
-float g_balance_kp     = 50.0f;   /* 直立环比例 */
-float g_balance_kd     = 200.0f;  /* 直立环微分 */
-float g_turn_kp        = 50.0f;   /* 导向环比例 */
-float g_turn_kd        = 200.0f;  /* 导向环微分 */
+float g_balance_kp     = 40.0f;   /* 直立环比例 */
+float g_balance_kd     = 400.0f;  /* 直立环微分 */
+float g_turn_kp        = 40.0f;   /* 导向环比例 */
+float g_turn_kd        = 300.0f;  /* 导向环微分 */
 
-float g_speed_kp       = 0.3f;    /* 速度环比例 */
-float g_speed_ki       = 0.02f;   /* 速度环积分 */
+float g_speed_kp       = 0.03f;    /* 速度环比例 */
 
 /* -------------------------------------------------------------------------- */
-/*                      PD 内部状态                                           */
+/*                      内部状态                                              */
 /* -------------------------------------------------------------------------- */
 static float   s_balance_prev_err;  /* 直立环: 上一次误差 (微分用) */
 static float   s_turn_prev_err;     /* 导向环: 上一次误差 (微分用) */
 static uint8_t s_enabled;           /* 使能标志 */
 static uint8_t s_debug_toggle;      /* 调试输出分频 (隔次发送) */
 
-/* -------------------------------------------------------------------------- */
-/*                      速度环内部状态                                        */
-/* -------------------------------------------------------------------------- */
-static float   s_speed_integral;    /* 速度积分累积 */
-static int32_t s_encoder_accum;     /* 编码器累加值 (两次PI更新之间) */
-static uint16_t s_speed_decim;      /* 降频计数器 */
+/* 速度环状态 */
+#define SPEED_LOOP_INTERVAL  40    /* 每 N 次调用 → 1 次 PI (816/N ≈ Hz) */
+#define SPEED_OUTPUT_MAX     2.0f  /* 目标角度输出限幅 ±deg */
+#define BALANCE_DEADZONE_DEG 0.2f  /* 直立环死区 ±deg */
+
+static int32_t s_encoder_accum;     /* 编码器累加值 */
+static uint16_t s_speed_divider;    /* 调用次数计数 */
 static float   s_balance_target;    /* 速度环输出: 目标角度 */
 
 /* -------------------------------------------------------------------------- */
@@ -63,7 +63,7 @@ static float   s_balance_target;    /* 速度环输出: 目标角度 */
 /* -------------------------------------------------------------------------- */
 
 /**
-  * @brief  初始化PD (清零历史误差)
+  * @brief  初始化 (清零所有历史误差)
   */
 void PID_Balance_Init(void)
 {
@@ -72,21 +72,69 @@ void PID_Balance_Init(void)
     s_debug_toggle     = 0;
     s_enabled = 0;
 
-    s_speed_integral   = 0.0f;
     s_encoder_accum    = 0;
-    s_speed_decim      = 0;
+    s_speed_divider    = 0;
     s_balance_target   = 0.0f;
 }
+
+/* ======================================================================== */
+/*                      速度环 (外环, ~20Hz)                                  */
+/* ======================================================================== */
+
+/**
+  * @brief  速度PI: 编码器平均值 → 目标角度
+  *         与 PID_Balance_Update 同步调用 (同频, 同 rx_frame_len 门控),
+  *         每 SPEED_LOOP_INTERVAL 次调用执行一次 PI, 等效于
+  *         "N次直立环 → 1次速度环".
+  * @retval 目标角度 (deg), 传给直立环
+  */
+float PID_Speed_Update(void)
+{
+#if 1  /* 速度环使能 (调通直立环后再开) */
+    int16_t encA, encB;
+
+    if (!s_enabled)           return s_balance_target;
+    if (rx_frame_len == 0)    return s_balance_target;
+
+    /* 读取两轮编码器增量, 取平均后累加 */
+    encA = EncoderA_GetDelta();
+    encB = EncoderB_GetDelta();
+    s_encoder_accum += (encA + encB) / 2;
+
+    s_speed_divider++;
+    if (s_speed_divider >= SPEED_LOOP_INTERVAL)
+    {
+        float speed_avg = (float)s_encoder_accum / (float)SPEED_LOOP_INTERVAL;
+        s_encoder_accum = 0;
+        s_speed_divider = 0;
+
+        /* P: 目标速度 = 0 */
+        float error  = 0.0f - speed_avg;
+        s_balance_target = g_speed_kp * error;
+
+        /* 输出限幅 */
+        if (s_balance_target >  SPEED_OUTPUT_MAX) s_balance_target =  SPEED_OUTPUT_MAX;
+        if (s_balance_target < -SPEED_OUTPUT_MAX) s_balance_target = -SPEED_OUTPUT_MAX;
+    }
+#else
+    s_balance_target = 0.0f;
+#endif
+    return s_balance_target;
+}
+
+/* ======================================================================== */
+/*                      直立环 + 导向环 (内环, 816Hz)                         */
+/* ======================================================================== */
 
 /**
   * @brief  并行PD更新, 每控制周期调用一次
   *
   *         ##### 直立环 (平衡) #####
-  *         误差 = target - rx_float[1]  (pitch角速度)
+  *         误差 = balance_target - rx_float[1]  (pitch角速度)
   *         out  = -(Kp*err + Kd*Δerr)
   *
   *         ##### 导向环 (转向) #####
-  *         误差 = target - rx_float[0]  (yaw角)
+  *         误差 = turn_target - rx_float[0]  (yaw角)
   *         out  = Kp*err + Kd*Δerr
   *
   *         电机A = 直立out + 导向out
@@ -102,7 +150,7 @@ void PID_Balance_Update(float balance_target, float turn_target)
 
     if (!s_enabled) return;
 
-    /* 无新数据, 跳过 */
+    /* 无新IMU数据, 跳过 */
     if (rx_frame_len == 0) return;
 
     /* ================================================================ */
@@ -114,6 +162,12 @@ void PID_Balance_Update(float balance_target, float turn_target)
     balance_d_term  = g_balance_kd * (error_balance - s_balance_prev_err);
     out_balance     = -(balance_p_term + balance_d_term);
     s_balance_prev_err = error_balance;
+
+    /* 死区: |误差| < 0.2° 不输出, prev_err 已更新防止出死区 D 项跳变 */
+    if (error_balance <  BALANCE_DEADZONE_DEG &&
+        error_balance > -BALANCE_DEADZONE_DEG) {
+        out_balance = 0.0f;
+    }
 #else
     out_balance = 0.0f;
 #endif
@@ -151,73 +205,24 @@ void PID_Balance_Update(float balance_target, float turn_target)
     rx_frame_len = 0;
 
     /* 调试输出: 每两次PID更新发送一次, 减少数据量 */
-#if 1   // 后续可能会用, 不要删除
+#if 0   // 后续可能会用, 不要删除
     s_debug_toggle = !s_debug_toggle;
     if (s_debug_toggle)
     {
         uint8_t a[64];
-        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f\r\n",
+        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f\r\n",
                           rx_float[0], rx_float[1],
                           speed_a, speed_b,
-                          balance_p_term, balance_d_term);
+                          balance_p_term, balance_d_term,
+                          s_balance_target);
         HAL_UART_Transmit_DMA(&huart1, a, (uint16_t)len);
     }
 #endif
 }
 
-/* -------------------------------------------------------------------------- */
-/*                      速度环 (外环, ~51Hz)                                   */
-/* -------------------------------------------------------------------------- */
-
-#define SPEED_LOOP_DECIM  16    /* 816Hz / 16 ≈ 51Hz */
-
-/**
-  * @brief  速度PI控制: 编码器平均值 → 目标角度
-  *         编码器在 816Hz 下逐帧累加, 每 16 帧 (~51Hz) 执行一次 PI 更新
-  * @retval 目标角度 (deg), 供直立环使用
-  */
-float PID_Speed_Update(void)
-{
-#if 1  /* 速度环使能 */
-    int16_t encA, encB;
-    float speed_avg, error, p_term;
-
-    if (!s_enabled)      return s_balance_target;
-    if (rx_frame_len == 0) return s_balance_target;
-
-    /* 读取两轮编码器增量并取平均 */
-    encA = EncoderA_GetDelta();
-    encB = EncoderB_GetDelta();
-    s_encoder_accum += (encA + encB) / 2;
-
-    s_speed_decim++;
-    if (s_speed_decim >= SPEED_LOOP_DECIM)
-    {
-        /* 平均每帧编码增量 ≈ 轮速 */
-        speed_avg = (float)s_encoder_accum / (float)SPEED_LOOP_DECIM;
-        s_encoder_accum = 0;
-        s_speed_decim   = 0;
-
-        /* PI: 目标速度 = 0 */
-        error  = 0.0f - speed_avg;
-        p_term = g_speed_kp * error;
-        s_speed_integral += g_speed_ki * error;
-
-        /* 积分限幅 (抗饱和) */
-        if (s_speed_integral >  3.0f) s_speed_integral =  3.0f;
-        if (s_speed_integral < -3.0f) s_speed_integral = -3.0f;
-
-        s_balance_target = p_term + s_speed_integral;
-
-        /* 目标角度限幅 ±5°, 避免过大倾角导致失控 */
-        if (s_balance_target >  5.0f) s_balance_target =  5.0f;
-        if (s_balance_target < -5.0f) s_balance_target = -5.0f;
-    }
-#else
-    s_balance_target = 0.0f;
-#endif
-    return s_balance_target;
-}
+/* ======================================================================== */
+/*                      使能/失能                                           */
+/* ======================================================================== */
 
 /**
   * @brief  使能/失能
@@ -228,9 +233,8 @@ void PID_Enable(uint8_t enable)
     {
         s_balance_prev_err = 0.0f;
         s_turn_prev_err    = 0.0f;
-        s_speed_integral   = 0.0f;
         s_encoder_accum    = 0;
-        s_speed_decim      = 0;
+        s_speed_divider    = 0;
         s_balance_target   = 0.0f;
         s_enabled = 1;
     }
