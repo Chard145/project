@@ -37,12 +37,12 @@
 /*                      PD 参数 (全局, 直接改)                                 */
 /* -------------------------------------------------------------------------- */
 float g_balance_kp     = 70.0f;   /* 直立环比例 */
-float g_balance_kd     = 700.0f;  /* 直立环微分 */
+float g_balance_kd     = 800.0f;  /* 直立环微分 */
 float g_turn_kp        = 60.0f;   /* 导向环比例 */
 float g_turn_kd        = 300.0f;  /* 导向环微分 */
 
 float g_speed_kp       = 0.03f;    /* 速度环比例 */
-float g_angle_add      = 5.0f;      /* 陀螺仪补偿 */
+float g_angle_add      = 9.0f;      /* 陀螺仪补偿 */
 
 /* -------------------------------------------------------------------------- */
 /*                      内部状态                                              */
@@ -56,6 +56,7 @@ static uint8_t s_debug_toggle;      /* 调试输出分频 (隔次发送) */
 #define SPEED_LOOP_INTERVAL  40    /* 每 N 次调用 → 1 次 PI (816/N ≈ Hz) */
 #define SPEED_OUTPUT_MAX     2.0f  /* 目标角度输出限幅 ±deg */
 #define BALANCE_DEADZONE_DEG 0.0f  /* 直立环死区 ±deg, 0=关闭 */
+#define PWM_KICK              50   /* 输出偏移, 克服静摩擦快速出死区 */
 
 static int32_t s_encoder_accum;     /* 编码器累加值 */
 static uint16_t s_speed_divider;    /* 调用次数计数 */
@@ -192,6 +193,12 @@ void PID_Balance_Update(float balance_target, float turn_target)
     pwm_a = out_balance + out_turn;
     pwm_b = out_balance - out_turn;
 
+    /* 摩擦补偿: 输出方向加偏置, 快速摆脱死区 */
+    if (pwm_a > 0)      pwm_a += PWM_KICK;
+    else if (pwm_a < 0) pwm_a -= PWM_KICK;
+    if (pwm_b > 0)      pwm_b += PWM_KICK;
+    else if (pwm_b < 0) pwm_b -= PWM_KICK;
+
     /* ---- 限幅 ---- */
     if (pwm_a > TB6612_PWM_MAX)  pwm_a = TB6612_PWM_MAX;
     if (pwm_a < -TB6612_PWM_MAX) pwm_a = -TB6612_PWM_MAX;
@@ -215,11 +222,11 @@ void PID_Balance_Update(float balance_target, float turn_target)
     {
         s_debug_toggle = 0;
         static uint8_t a[64];
-        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f\r\n",
-                          rx_float[0], rx_float[1]+g_angle_add,
+        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f\r\n",
+                          rx_float[0], rx_float[1]-g_angle_add,
                           speed_a, speed_b,
-                          balance_p_term, balance_d_term,
-                          s_balance_target);
+                          balance_p_term, balance_d_term
+                          );
         HAL_UART_Transmit_DMA(&huart1, a, (uint16_t)len);
     }
 #endif
