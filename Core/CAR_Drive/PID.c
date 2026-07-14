@@ -34,15 +34,37 @@
 #include "headerAll.h"
 
 /* -------------------------------------------------------------------------- */
-/*                      PD 参数 (全局, 直接改)                                 */
+/*                      PID 参数 (全局, 直接改)                                */
 /* -------------------------------------------------------------------------- */
-float g_balance_kp     = 70.0f;   /* 直立环比例 */
-float g_balance_kd     = 800.0f;  /* 直立环微分 */
-float g_turn_kp        = 60.0f;   /* 导向环比例 */
-float g_turn_kd        = 300.0f;  /* 导向环微分 */
+/* ---- 直立环 (内环, 816Hz) ---- */
+float g_balance_kp     = 80.0f;   /* Kp */
+float g_balance_ki     = 0.0f;    /* Ki */
+float g_balance_kd     = 880.0f;  /* Kd */
 
-float g_speed_kp       = 0.03f;    /* 速度环比例 */
-float g_angle_add      = 9.0f;      /* 陀螺仪补偿 */
+/* ---- 直立环 ---- */
+#define BALANCE_I_MAX         00.0f /* 积分总量限幅 */
+#define BALANCE_I_SEP_DEG     0.0f   /* 积分分离: |误差|超过此值清零积分 */
+#define BALANCE_DEADZONE_DEG 	0.0f  /* 死区 ±deg, 0=关闭 */
+
+
+
+/* ---- 导向环 (内环, 816Hz) ---- */
+float g_turn_kp        = 60.0f;   /* Kp */
+float g_turn_kd        = 300.0f;  /* Kd */
+
+
+
+/* ---- 速度环 (外环, ~20Hz) ---- */
+float g_speed_kp       = 2.0f;    /* Kp */
+
+/* ---- 速度环 ---- */
+#define SPEED_LOOP_INTERVAL  40    /* 每 N 次调用 → 1 次 PI (816/N ≈ Hz) */
+#define SPEED_OUTPUT_MAX     20.0f  /* 目标角度输出限幅 ±deg */
+
+
+
+/* ---- 陀螺仪补偿 ---- */
+float g_angle_add      = 9.0f;
 
 /* -------------------------------------------------------------------------- */
 /*                      内部状态                                              */
@@ -52,15 +74,21 @@ static float   s_turn_prev_err;     /* 导向环: 上一次误差 (微分用) */
 static uint8_t s_enabled;           /* 使能标志 */
 static uint8_t s_debug_toggle;      /* 调试输出分频 (隔次发送) */
 
-/* 速度环状态 */
-#define SPEED_LOOP_INTERVAL  40    /* 每 N 次调用 → 1 次 PI (816/N ≈ Hz) */
-#define SPEED_OUTPUT_MAX     2.0f  /* 目标角度输出限幅 ±deg */
-#define BALANCE_DEADZONE_DEG 0.0f  /* 直立环死区 ±deg, 0=关闭 */
+/* ---- 杂波滤波 ---- */
+#define PITCH_FILTER_TOL      1.0f  /* 趋势预测 ±1° 容差 */
+static float s_pitch_raw_n1;        /* Xn-1: 上一帧原始值 */
+static float s_pitch_raw_n2;        /* Xn-2: 上上帧原始值 */
+static float s_pitch_filtered;      /* 当前滤波输出 */
+static uint8_t s_pitch_filter_init; /* 滤波器初始化计数 */
+
+/* ---- 通用 ---- */
 #define PWM_KICK              50   /* 输出偏移, 克服静摩擦快速出死区 */
 
 static int32_t s_encoder_accum;     /* 编码器累加值 */
 static uint16_t s_speed_divider;    /* 调用次数计数 */
 static float   s_balance_target;    /* 速度环输出: 目标角度 */
+static float   s_current_speed;     /* 最新速度测量值 (调试用) */
+static float   s_balance_integral;  /* 直立环积分项 */
 
 /* -------------------------------------------------------------------------- */
 /*                      API                                                   */
@@ -79,6 +107,12 @@ void PID_Balance_Init(void)
     s_encoder_accum    = 0;
     s_speed_divider    = 0;
     s_balance_target   = 0.0f;
+    s_balance_integral = 0.0f;
+
+    s_pitch_raw_n1    = 0.0f;
+    s_pitch_raw_n2    = 0.0f;
+    s_pitch_filtered  = 0.0f;
+    s_pitch_filter_init = 0;
 }
 
 /* ======================================================================== */
@@ -109,6 +143,7 @@ float PID_Speed_Update(void)
     if (s_speed_divider >= SPEED_LOOP_INTERVAL)
     {
         float speed_avg = (float)s_encoder_accum / (float)SPEED_LOOP_INTERVAL;
+        s_current_speed = speed_avg;  /* 调试 */
         s_encoder_accum = 0;
         s_speed_divider = 0;
 
@@ -148,7 +183,7 @@ void PID_Balance_Update(float balance_target, float turn_target)
 {
     float error_balance, error_turn;
     float out_balance, out_turn;
-    float balance_p_term, balance_d_term;  /* Kp/Kd 分量, 调试用 */
+    float balance_p_term, balance_d_term, balance_i_term;  /* Kp/Kd/Ki 分量, 调试用 */
     float pwm_a, pwm_b;
     int16_t speed_a, speed_b;
 
@@ -158,14 +193,55 @@ void PID_Balance_Update(float balance_target, float turn_target)
     if (rx_frame_len == 0) return;
 
     balance_target = balance_target + g_angle_add;//陀螺仪补偿
+
+    /* ---- 杂波滤波: 趋势预测 ±1°, 单帧毛刺延迟1帧 ---- */
+    {
+        float raw = rx_float[1];
+
+        if (s_pitch_filter_init == 0) {
+            s_pitch_filtered   = raw;
+            s_pitch_raw_n1     = raw;
+            s_pitch_raw_n2     = raw;
+            s_pitch_filter_init = 1;
+        } else if (s_pitch_filter_init == 1) {
+            s_pitch_filtered   = raw;
+            s_pitch_raw_n2     = s_pitch_raw_n1;
+            s_pitch_raw_n1     = raw;
+            s_pitch_filter_init = 2;
+        } else {
+            float trend = s_pitch_raw_n1 + (s_pitch_raw_n1 - s_pitch_raw_n2);
+            if ((raw >= s_pitch_raw_n1 - PITCH_FILTER_TOL && raw <= s_pitch_raw_n1 + PITCH_FILTER_TOL) ||
+                (raw >= s_pitch_raw_n2 - PITCH_FILTER_TOL && raw <= s_pitch_raw_n2 + PITCH_FILTER_TOL) ||
+                (raw >= trend - PITCH_FILTER_TOL && raw <= trend + PITCH_FILTER_TOL)) {
+                s_pitch_filtered = raw;
+            }
+            /* else: hold last filtered value */
+            s_pitch_raw_n2 = s_pitch_raw_n1;
+            s_pitch_raw_n1 = raw;
+        }
+    }
+
     /* ================================================================ */
     /*  直立环: pitch角速度 → 平均PWM                                   */
     /* ================================================================ */
 #if 1
-    error_balance   = balance_target - rx_float[1];
+    error_balance   = balance_target - s_pitch_filtered;
     balance_p_term  = g_balance_kp * error_balance;
     balance_d_term  = g_balance_kd * (error_balance - s_balance_prev_err);
-    out_balance     = -(balance_p_term + balance_d_term);
+
+    /* 积分分离: |误差| < 3° 累加, >= 3° Kp足够大, 清零防止windup */
+    if (error_balance <  BALANCE_I_SEP_DEG &&
+        error_balance > -BALANCE_I_SEP_DEG) {
+        s_balance_integral += g_balance_ki * error_balance;
+    } else {
+        s_balance_integral = 0.0f;
+    }
+    /* 积分总量限幅 */
+    if (s_balance_integral >  BALANCE_I_MAX) s_balance_integral =  BALANCE_I_MAX;
+    if (s_balance_integral < -BALANCE_I_MAX) s_balance_integral = -BALANCE_I_MAX;
+
+    balance_i_term  = s_balance_integral;  /* 调试 */
+    out_balance     = -(balance_p_term + balance_d_term + s_balance_integral);
     s_balance_prev_err = error_balance;
 
     /* 死区: |误差| < 0.2° 不输出, prev_err 已更新防止出死区 D 项跳变 */
@@ -218,18 +294,20 @@ void PID_Balance_Update(float balance_target, float turn_target)
     /* 调试输出 */
 #if 1
     s_debug_toggle++;
-    if (s_debug_toggle >= 8)
+    if (s_debug_toggle >= 0)
     {
         s_debug_toggle = 0;
-        static uint8_t a[64];
-        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f\r\n",
-                          rx_float[0], rx_float[1]-g_angle_add,
+        static uint8_t a[80];
+        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\r\n",
+                          rx_float[0], s_pitch_filtered-g_angle_add,
                           speed_a, speed_b,
-                          balance_p_term, balance_d_term
-                          );
+                          balance_p_term, balance_i_term, balance_d_term,
+                          s_balance_target, s_current_speed,
+                          s_balance_integral);
         HAL_UART_Transmit_DMA(&huart1, a, (uint16_t)len);
     }
 #endif
+    /* 调试输出 */
 }
 
 /* ======================================================================== */
@@ -248,6 +326,7 @@ void PID_Enable(uint8_t enable)
         s_encoder_accum    = 0;
         s_speed_divider    = 0;
         s_balance_target   = 0.0f;
+        s_pitch_filter_init = 0;
         s_enabled = 1;
     }
     else

@@ -22,6 +22,7 @@ extern "C" {
 /* ---- PD 参数 (全局变量, 直接修改即可调参) ---- */
 extern float g_balance_kp;   /* 直立环 Kp */
 extern float g_balance_kd;   /* 直立环 Kd */
+extern float g_balance_ki;   /* 直立环 Ki */
 extern float g_turn_kp;      /* 导向环 Kp */
 extern float g_turn_kd;      /* 导向环 Kd */
 
