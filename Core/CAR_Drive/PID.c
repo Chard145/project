@@ -195,6 +195,7 @@ void PID_Balance_Update(float balance_target, float turn_target)
     balance_target = balance_target + g_angle_add;//陀螺仪补偿
 
     /* ---- 杂波滤波: 趋势预测 ±1°, 单帧毛刺延迟1帧 ---- */
+#if 0
     {
         float raw = rx_float[1];
 
@@ -220,6 +221,8 @@ void PID_Balance_Update(float balance_target, float turn_target)
             s_pitch_raw_n1 = raw;
         }
     }
+#endif
+    s_pitch_filtered = rx_float[1];  /* 旁路滤波, 直通原始数据 */
 
     /* ================================================================ */
     /*  直立环: pitch角速度 → 平均PWM                                   */
@@ -298,12 +301,8 @@ void PID_Balance_Update(float balance_target, float turn_target)
     {
         s_debug_toggle = 0;
         static uint8_t a[80];
-        int len = sprintf((char *)a, "%.2f,%.2f,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\r\n",
-                          rx_float[0], s_pitch_filtered-g_angle_add,
-                          speed_a, speed_b,
-                          balance_p_term, balance_i_term, balance_d_term,
-                          s_balance_target, s_current_speed,
-                          s_balance_integral);
+        int len = sprintf((char *)a, "RAW:%.2f,%.2f,%.2f\r\n",
+                          rx_float[0], rx_float[1], rx_float[2]);
         HAL_UART_Transmit_DMA(&huart1, a, (uint16_t)len);
     }
 #endif

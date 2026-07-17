@@ -74,6 +74,9 @@ extern float rx_float[3];
 
 /* 帧接收标志: >0 表示收到新数据, PID 消费后清零 */
 extern uint16_t rx_frame_len;
+extern volatile uint8_t uart_rx_buf[UART_RX_BUF_SIZE];
+extern volatile uint16_t last_ndtr; /* 记录上一次NDTR, 用于计算增量 */
+
 
 /* 主循环调用: 处理累积的完整帧 */
 void UART_ProcessFrame(void);

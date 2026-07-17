@@ -32,9 +32,10 @@
 #define ABS(x)  ((x) > 0 ? (x) : (-(x)))
 
 /* UART DMA 接收缓冲区 (CIRCULAR模式) */
-static uint8_t uart_rx_buf[UART_RX_BUF_SIZE];
+static volatile uint8_t uart_rx_buf[UART_RX_BUF_SIZE];
+static volatile uint16_t last_ndtr = UART_RX_BUF_SIZE; /* 记录上一次NDTR, 用于计算增量 */
+
 static uint8_t echo_buf[UART_RX_BUF_SIZE];    /* 回显缓冲区, 与RX独立 */
-static uint16_t last_ndtr = UART_RX_BUF_SIZE; /* 记录上一次NDTR, 用于计算增量 */
 
 /* 解析后的浮点数据 */
 float rx_float[3];
@@ -42,9 +43,15 @@ float rx_float[3];
 /* 帧接收标志: 收到完整帧后置为帧数据长度, PID 消费后清零 */
 uint16_t rx_frame_len = 0;
 
-/* 帧累积缓冲区: 跨多次IDLE回调拼合被截断的帧 */
-static uint8_t acc_buf[512];
-static uint16_t acc_len = 0;
+/* 诊断计数器: debugger 中观察是否跟上 */
+volatile uint32_t idle_cnt = 0;   /* ISR 中++, 每次IDLE中断 = 1帧到达 */
+volatile uint32_t proc_cnt = 0;   /* 主循环++, 每解析1帧 */
+volatile uint32_t echo_cnt = 0;   /* 主循环++, 每成功发起1次DMA回显 */
+volatile uint32_t echo_drop = 0;  /* DMA忙时跳过的回显次数 */
+
+/* ISR→主循环: ISR 拷贝DMA数据到此, 主循环取走解析 (不直接读DMA缓冲区) */
+static volatile uint8_t  acc_buf[512];
+static volatile uint16_t acc_len = 0;
 
 /* 判断是否为帧头: [不可打印字节][0x5A='Z'] */
 static inline uint8_t is_hdr(const uint8_t *p)
@@ -135,7 +142,7 @@ void MotorA_SetSpeed(int16_t speed)
   */
 void MotorB_SetSpeed(int16_t speed)
 {
-		speed = -speed;
+        speed = -speed;
     uint16_t pwm_val;
 
     /* 限幅 */
@@ -274,92 +281,118 @@ void UART_RxIdleCallback(void)
     if (rx_cnt == 0 || rx_cnt > UART_RX_BUF_SIZE)
         return;
 
-    /* ISR 轻量化: 仅追加到累积缓冲区, 主循环负责解析 */
+    /* 拷贝到累积缓冲区, 冻结这一刻的数据 */
     if (acc_len + rx_cnt > sizeof(acc_buf))
     {
         acc_len = 0;          /* 溢出, 丢弃重新同步 */
         return;
     }
+    idle_cnt++;  /* 诊断: 每次IDLE中断=收到1帧 */
     for (i = 0; i < rx_cnt; i++)
-    {
         acc_buf[acc_len + i] = uart_rx_buf[(start + i) % UART_RX_BUF_SIZE];
-    }
     acc_len += rx_cnt;
-
-    /* 累积超 256 字节无帧头, 清空防错位 */
-    if (acc_len > 256)
-        acc_len = 0;
 }
 
 /**
   * @brief  主循环调用: 从累积缓冲区取出完整帧, 解析并回发
   *         以帧头 [不可打印][Z] 为帧边界, 不依赖 IDLE
+  *         I:E = 4:1 — 每4次IDLE中断回显1帧
+  *         USART3 DMA 发送, 不阻塞主循环
   * @retval None
   */
 void UART_ProcessFrame(void)
 {
-    uint16_t i;
+    static uint32_t last_echo_idle = 0;
+    uint8_t   frame[64];
+    uint16_t  data_len = 0;
+    uint16_t  i;
+    uint8_t   need_echo = 0;  /* 本帧需要回显 */
 
-    if (acc_len < 2)
-        return;
+    /* ---- 临界区: 取数据+搬移 ---- */
+    __HAL_UART_DISABLE_IT(&huart1, UART_IT_IDLE);
 
-    /* 跳过前导非帧头数据 (同步) */
-    while (acc_len >= 2 && !is_hdr(acc_buf))
+    /* 清理帧头前垃圾 */
+    while (acc_len >= 2 && !is_hdr((const uint8_t *)acc_buf))
     {
-        /* 左移一个字节 */
         for (i = 0; i < acc_len - 1; i++)
             acc_buf[i] = acc_buf[i + 1];
         acc_len--;
     }
 
-    if (acc_len < 2 || !is_hdr(acc_buf))
-        return;
-
-    /* 向后搜索下一个帧头 */
-    uint16_t next_hdr = 0;
-    for (i = 2; i < acc_len - 1; i++)
+    /* 逐帧处理 (最多4帧, 防止临界区过长) */
     {
-        if (is_hdr(&acc_buf[i]))
+        uint8_t batch = 0;
+        while (batch < 4 && acc_len >= 2 && is_hdr((const uint8_t *)acc_buf))
         {
-            next_hdr = i;
-            break;
+            uint16_t nl = 0;
+            for (i = 2; i < acc_len; i++)
+            {
+                if (acc_buf[i] == '\n') { nl = i; break; }
+            }
+
+            if (nl == 0) break;  /* 帧不完整, 等下次IDLE */
+
+            /* 取出数据 */
+            data_len = nl - 2;
+            if (data_len > 0 && data_len < 64)
+            {
+                for (i = 0; i < data_len; i++)
+                    frame[i] = acc_buf[2 + i];
+            }
+            else
+            {
+                data_len = 0;
+            }
+
+            /* 从 acc_buf 移除 */
+            {
+                uint16_t remove = nl + 1;
+                acc_len -= remove;
+                for (i = 0; i < acc_len; i++)
+                    acc_buf[i] = acc_buf[remove + i];
+            }
+
+            proc_cnt++;   /* 每帧都计数 */
+
+            /* I:E = 4:1 — 每4次IDLE中断标记1帧回显 */
+            if (idle_cnt - last_echo_idle >= 4)
+            {
+                last_echo_idle = idle_cnt;
+                need_echo = 1;
+                batch++;      /* 计数后跳出, 保留当前帧数据 */
+                break;
+            }
+
+            batch++;
         }
     }
 
-    if (next_hdr == 0)
-        return;   /* 未收完, 继续等 */
+    __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
+    /* ---- 临界区结束 ---- */
 
-    /* 完整帧: acc_buf[2 .. next_hdr-1] */
-    uint16_t data_len = next_hdr - 2;
-    if (data_len > 0 && data_len < 64)
+    /* 解析 (rx_float 保持最新) */
+    if (data_len > 0)
     {
-        uint8_t frame[64];
-        for (i = 0; i < data_len; i++)
-            frame[i] = acc_buf[2 + i];
+        char *p = (char *)frame;
         frame[data_len] = '\0';
-
-        /* 解析 "%.2f,%.2f,%.2f" 格式 */
-        sscanf((char *)frame, "%f,%f,%f",
-               &rx_float[0], &rx_float[1], &rx_float[2]);
-
-        /* 标记有新数据到达, PID 消费后清零 */
+        if (data_len >= 3 && is_hdr(frame))
+            p += 2;
+        sscanf(p, "%f,%f,%f", &rx_float[0], &rx_float[1], &rx_float[2]);
         rx_frame_len = data_len;
 
-				#if 0	//后续可能会用，不要删除	
-					/* TX 就绪检查: DMA 空闲时才发送, 防止冲突 */
-					if (huart1.gState == HAL_UART_STATE_READY)
-					{
-							int len = sprintf((char *)echo_buf, "%.2f,%.2f,%.2f\r\n",
-																rx_float[0], rx_float[1], rx_float[2]);
-							HAL_UART_Transmit_DMA(&huart1, echo_buf, (uint16_t)len);
-					}
-				#endif
-		}
-
-    /* 移除已处理帧, 保留下一帧头及之后的数据 */
-    acc_len -= next_hdr;
-    for (i = 0; i < acc_len; i++)
-        acc_buf[i] = acc_buf[next_hdr + i];
+        /* USART3 DMA 回显 (非阻塞, 不干扰 USART1 RX) */
+        if (need_echo)
+        {
+            int n = sprintf((char *)echo_buf,
+                "RAW:%.2f,%.2f,%.2f | I:%lu P:%lu E:%lu D:%lu\r\n",
+                rx_float[0], rx_float[1], rx_float[2],
+                idle_cnt, proc_cnt, echo_cnt, echo_drop);
+            if (HAL_UART_Transmit_DMA(&huart3, echo_buf, n) == HAL_OK)
+                echo_cnt++;
+            else
+                echo_drop++;
+        }
+    }
 }
 
 /* USER CODE BEGIN 1 */
